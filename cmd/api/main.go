@@ -16,6 +16,7 @@ import (
 	"github.com/your-org/go-boilerplate/internal/cache"
 	"github.com/your-org/go-boilerplate/internal/config"
 	"github.com/your-org/go-boilerplate/internal/database"
+	"github.com/your-org/go-boilerplate/internal/graph"
 	"github.com/your-org/go-boilerplate/internal/health"
 	"github.com/your-org/go-boilerplate/internal/logger"
 	"github.com/your-org/go-boilerplate/internal/messaging"
@@ -46,7 +47,8 @@ func run() error {
 		zap.Bool("redis_enabled", cfg.Redis.Enabled),
 		zap.Bool("kafka_enabled", cfg.Kafka.Enabled),
 		zap.Bool("kafka_consumer_enabled", cfg.Kafka.Enabled && cfg.Kafka.ConsumerEnabled),
-		zap.Bool("elastic_enabled", cfg.Elastic.Enabled))
+		zap.Bool("elastic_enabled", cfg.Elastic.Enabled),
+		zap.Bool("neo4j_enabled", cfg.Neo4j.Enabled))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -89,6 +91,21 @@ func run() error {
 		log.Info("redis connected", zap.String("addr", cfg.Redis.Addr))
 	} else {
 		log.Info("redis disabled")
+	}
+
+	// ---------------------------------------------------------------- Neo4j (optional: NEO4J_ENABLED)
+	if cfg.Neo4j.Enabled {
+		g, err := graph.NewNeo4j(ctx, cfg.Neo4j, log)
+		if err != nil {
+			return err
+		}
+		defer g.Close(context.Background())
+
+		healthChecks.Register("neo4j", g.Ping)
+		// Pass g to the modules that need the graph, e.g. myModule.NewRepository(g).
+		log.Info("neo4j connected", zap.String("uri", cfg.Neo4j.URI), zap.String("database", cfg.Neo4j.Database))
+	} else {
+		log.Info("neo4j disabled")
 	}
 
 	// ---------------------------------------------------------------- Kafka (optional: KAFKA_ENABLED / KAFKA_CONSUMER_ENABLED)
@@ -184,5 +201,5 @@ func run() error {
 	}
 
 	log.Info("shutdown complete")
-	return runErr // deferred: close producer, redis, mysql, flush logs
+	return runErr // deferred: close producer, neo4j, redis, mysql, flush logs
 }

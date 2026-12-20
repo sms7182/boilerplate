@@ -19,6 +19,7 @@ type Config struct {
 	Redis   RedisConfig
 	Kafka   KafkaConfig
 	Elastic ElasticConfig
+	Neo4j   Neo4jConfig
 }
 
 type AppConfig struct {
@@ -79,6 +80,18 @@ type ElasticConfig struct {
 	IndexPrefix string
 }
 
+// Neo4jConfig — set NEO4J_ENABLED=true to connect to Neo4j.
+type Neo4jConfig struct {
+	Enabled                      bool
+	URI                          string // neo4j://host:7687 (routing) or bolt://host:7687 (direct)
+	Username                     string
+	Password                     string
+	Database                     string
+	MaxConnectionPoolSize        int
+	ConnectionAcquisitionTimeout time.Duration
+	MaxConnectionLifetime        time.Duration
+}
+
 // Load reads .env (if present) and then the process environment.
 // Real environment variables always win over .env values.
 func Load() (*Config, error) {
@@ -127,6 +140,16 @@ func Load() (*Config, error) {
 			Password:    getEnv("ELASTIC_PASSWORD", ""),
 			IndexPrefix: getEnv("ELASTIC_INDEX_PREFIX", "app-logs"),
 		},
+		Neo4j: Neo4jConfig{
+			Enabled:                      getBool("NEO4J_ENABLED", false),
+			URI:                          getEnv("NEO4J_URI", "neo4j://localhost:7687"),
+			Username:                     getEnv("NEO4J_USERNAME", "neo4j"),
+			Password:                     getEnv("NEO4J_PASSWORD", ""),
+			Database:                     getEnv("NEO4J_DATABASE", "neo4j"),
+			MaxConnectionPoolSize:        getInt("NEO4J_MAX_POOL_SIZE", 50),
+			ConnectionAcquisitionTimeout: getDuration("NEO4J_ACQUISITION_TIMEOUT", 30*time.Second),
+			MaxConnectionLifetime:        getDuration("NEO4J_MAX_CONN_LIFETIME", time.Hour),
+		},
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -148,6 +171,9 @@ func (c *Config) validate() error {
 	}
 	if c.Elastic.Enabled && len(c.Elastic.Addresses) == 0 {
 		errs = append(errs, errors.New("ELASTIC_ADDRESSES is required when ELASTIC_ENABLED=true"))
+	}
+	if c.Neo4j.Enabled && (c.Neo4j.URI == "" || c.Neo4j.Password == "") {
+		errs = append(errs, errors.New("NEO4J_URI and NEO4J_PASSWORD are required when NEO4J_ENABLED=true"))
 	}
 	return errors.Join(errs...)
 }

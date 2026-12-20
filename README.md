@@ -8,9 +8,10 @@ Production-style starter for a Go API service:
 | ORM / DB           | [GORM](https://gorm.io) + MySQL 8               |
 | Cache              | [go-redis v9](https://github.com/redis/go-redis) — **optional** |
 | Messaging          | [kafka-go](https://github.com/segmentio/kafka-go) producer + consumer group — **optional** |
+| Graph DB           | [neo4j-go-driver v6](https://github.com/neo4j/neo4j-go-driver) (official) — **optional** |
 | Logging            | [zap](https://github.com/uber-go/zap) → stdout + Elasticsearch (view in Kibana / Grafana) |
 | Metrics            | Prometheus client → Prometheus → Grafana (dashboard pre-provisioned) |
-| Health checks      | `/health/live`, `/health/ready` (MySQL, Redis, Kafka) |
+| Health checks      | `/health/live`, `/health/ready` (MySQL, Redis, Neo4j, Kafka) |
 
 ## Quick start
 
@@ -35,6 +36,7 @@ make run
 | http://localhost:9090                 | Prometheus                            |
 | http://localhost:5601                 | Kibana — create data view `app-logs-*`, time field `@timestamp` |
 | http://localhost:8090                 | Kafka UI                              |
+| http://localhost:7474                 | Neo4j Browser (neo4j / neo4jpassword) |
 
 Try it:
 
@@ -47,7 +49,7 @@ curl localhost:8080/health/ready
 
 Creating a user publishes a `user.created` event to `user.events`; the consumer in the same process logs it.
 
-## Turning Redis / Kafka on and off
+## Turning Redis / Kafka / Neo4j on and off
 
 Both are controlled by env vars, and **`cmd/api/main.go` only wires what is enabled**:
 
@@ -56,6 +58,7 @@ REDIS_ENABLED=false           # no Redis client, no cache, no redis health check
 KAFKA_ENABLED=false           # no producer, no consumer, no kafka health check
 KAFKA_CONSUMER_ENABLED=false  # keep the producer, don't run consumers
 ELASTIC_ENABLED=false         # stdout logs only
+NEO4J_ENABLED=false           # no Neo4j driver, no neo4j health check (default when unset)
 ```
 
 In `main.go` the pattern is:
@@ -91,6 +94,7 @@ internal/
   logger/                       zap + async Elasticsearch bulk writer
   database/                     GORM MySQL connection (retry, pool, zap-backed GORM logs)
   cache/                        Redis wrapper
+  graph/                        Neo4j driver wrapper (connect with retry, ExecuteQuery/ExecuteRead, health ping)
   messaging/                    Kafka producer, consumer (retry + metrics), topic creation, health ping
   metrics/                      Prometheus metric definitions
   health/                       health-check registry + /live /ready handlers
@@ -101,8 +105,25 @@ deployments/
   prometheus/prometheus.yml
   grafana/provisioning/         Prometheus + Elasticsearch datasources, dashboard provider
   grafana/dashboards/           Service overview dashboard
-docker-compose.yml              MySQL, Redis, Kafka (KRaft), Kafka UI, ES, Kibana, Prometheus, Grafana, app
+docker-compose.yml              MySQL, Redis, Neo4j, Kafka (KRaft), Kafka UI, ES, Kibana, Prometheus, Grafana, app
 ```
+
+## Neo4j
+
+`internal/graph` wraps the official driver. When `NEO4J_ENABLED=true`, `main.go` connects (retrying while Neo4j boots), registers the `neo4j` health check and closes the driver on shutdown. Hand the `*graph.Neo4j` to any module that needs it:
+
+```go
+res, err := g.ExecuteQuery(ctx,
+    "MERGE (u:User {id: $id}) SET u.name = $name RETURN u",
+    map[string]any{"id": 1, "name": "Ada"})
+
+res, err = g.ExecuteRead(ctx, "MATCH (u:User) RETURN u.name AS name", nil)
+for _, rec := range res.Records {
+    name, _ := rec.Get("name")
+}
+```
+
+For sessions or explicit transactions use `g.Driver()`. The compose service is Neo4j 5 Community with APOC.
 
 ## Health checks
 

@@ -1,5 +1,5 @@
 APP      := api
-INFRA    := mysql redis kafka kafka-ui elasticsearch kibana prometheus grafana
+INFRA    := mysql redis neo4j kafka kafka-ui elasticsearch kibana prometheus grafana
 
 .PHONY: help tidy run build test vet infra up down logs clean
 
@@ -21,7 +21,7 @@ test: ## Run tests
 vet: ## go vet
 	go vet ./...
 
-infra: ## Start only the infrastructure (MySQL, Redis, Kafka, ES, Kibana, Prometheus, Grafana)
+infra: ## Start only the infrastructure (MySQL, Redis, Neo4j, Kafka, ES, Kibana, Prometheus, Grafana)
 	docker compose up -d $(INFRA)
 
 up: ## Start everything including the app container
