@@ -9,6 +9,7 @@ Production-style starter for a Go API service:
 | Cache              | [go-redis v9](https://github.com/redis/go-redis) — **optional** |
 | Messaging          | [kafka-go](https://github.com/segmentio/kafka-go) producer + consumer group — **optional** |
 | Graph DB           | [neo4j-go-driver v6](https://github.com/neo4j/neo4j-go-driver) (official) — **optional** |
+| CDC                | [Debezium](https://debezium.io) MySQL connector on Kafka Connect → Kafka topics `mysql.app.<table>` |
 | Logging            | [zap](https://github.com/uber-go/zap) → stdout + Elasticsearch (view in Kibana / Grafana) |
 | Metrics            | Prometheus client → Prometheus → Grafana (dashboard pre-provisioned) |
 | Health checks      | `/health/live`, `/health/ready` (MySQL, Redis, Neo4j, Kafka) |
@@ -36,6 +37,7 @@ make run
 | http://localhost:9090                 | Prometheus                            |
 | http://localhost:5601                 | Kibana — create data view `app-logs-*`, time field `@timestamp` |
 | http://localhost:8090                 | Kafka UI                              |
+| http://localhost:8083/connectors      | Debezium (Kafka Connect REST); connector also visible in Kafka UI |
 | http://localhost:7474                 | Neo4j Browser (neo4j / neo4jpassword) |
 
 Try it:
@@ -105,7 +107,8 @@ deployments/
   prometheus/prometheus.yml
   grafana/provisioning/         Prometheus + Elasticsearch datasources, dashboard provider
   grafana/dashboards/           Service overview dashboard
-docker-compose.yml              MySQL, Redis, Neo4j, Kafka (KRaft), Kafka UI, ES, Kibana, Prometheus, Grafana, app
+  debezium/                     MySQL CDC connector config + init script (CDC user, connector registration)
+docker-compose.yml              MySQL, Redis, Neo4j, Kafka (KRaft), Kafka UI, Debezium, ES, Kibana, Prometheus, Grafana, app
 ```
 
 ## Neo4j
@@ -124,6 +127,38 @@ for _, rec := range res.Records {
 ```
 
 For sessions or explicit transactions use `g.Driver()`. The compose service is Neo4j 5 Community with APOC.
+
+## Change data capture (MySQL → Kafka → Neo4j)
+
+`make infra` / `make up` also start:
+
+- **debezium** — Kafka Connect with the Debezium connectors (REST on `localhost:8083`).
+- **debezium-init** — runs once: creates a `debezium` MySQL user with the replication grants and registers
+  the connector from [`deployments/debezium/mysql-connector.json`](deployments/debezium/mysql-connector.json). Safe to re-run with `make cdc-register`.
+
+The connector snapshots the `app` database first, then streams the MySQL binlog (on and in `ROW` format by default in MySQL 8.4).
+Every table gets its own topic, `mysql.app.<table>`, e.g. `mysql.app.users`. Messages are plain JSON
+(no schema envelope), flattened to the row itself plus a few metadata fields:
+
+```json
+// key:   {"id": 1}
+// value:
+{"id": 1, "name": "Ada", "email": "ada@example.com", "created_at": 1734700000000,
+ "__op": "c", "__table": "users", "__source_ts_ms": 1734700000123, "__deleted": "false"}
+```
+
+`__op` is `r` (snapshot read), `c` (insert), `u` (update) or `d` (delete; the row holds the last values and `__deleted` is `"true"`).
+Tombstones are dropped, so every message has a value.
+
+To sync Neo4j, consume these topics (e.g. with `messaging.NewConsumer`) and `MERGE` / `DETACH DELETE` the matching nodes
+through `internal/graph`. Upsert by primary key so replays and the snapshot are harmless.
+
+```bash
+make cdc-status                                   # connector + task state
+docker compose logs -f debezium                   # connect worker logs
+```
+
+Change what is captured in `mysql-connector.json` (e.g. `table.include.list`) and run `make cdc-register` to apply it.
 
 ## Health checks
 

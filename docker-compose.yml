@@ -106,8 +106,50 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://debezium:8083
     depends_on:
       kafka: { condition: service_healthy }
+
+  # ---- CDC: MySQL -> Kafka with Debezium (Kafka Connect) ----
+  # Row changes in the `app` database land on topics mysql.app.<table>
+  # (e.g. mysql.app.users) as flat JSON rows plus __op (c/u/d/r), __table,
+  # __source_ts_ms and __deleted. Consume them to keep Neo4j in sync.
+  debezium:
+    image: quay.io/debezium/connect:3.8.0.Final
+    ports: ["8083:8083"] # Kafka Connect REST API
+    environment:
+      BOOTSTRAP_SERVERS: kafka:19092
+      GROUP_ID: debezium-connect
+      CONFIG_STORAGE_TOPIC: debezium.configs
+      OFFSET_STORAGE_TOPIC: debezium.offsets
+      STATUS_STORAGE_TOPIC: debezium.statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+    depends_on:
+      kafka: { condition: service_healthy }
+      mysql: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/connectors > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  # Creates the `debezium` MySQL user and registers the connector from
+  # deployments/debezium/mysql-connector.json, then exits.
+  debezium-init:
+    image: mysql:8.4
+    entrypoint: ["sh", "/debezium/init.sh"]
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - ./deployments/debezium:/debezium:ro
+    depends_on:
+      mysql: { condition: service_healthy }
+      debezium: { condition: service_healthy }
+    restart: "no"
 
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
