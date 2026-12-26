@@ -1,7 +1,7 @@
 APP      := api
-INFRA    := mysql redis neo4j kafka kafka-ui debezium debezium-init elasticsearch kibana prometheus grafana
+INFRA    := mysql redis kafka kafka-ui elasticsearch kibana prometheus grafana
 
-.PHONY: help tidy run build test vet infra up down logs clean cdc-status cdc-register
+.PHONY: help tidy run build test vet infra up down logs clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
@@ -21,7 +21,7 @@ test: ## Run tests
 vet: ## go vet
 	go vet ./...
 
-infra: ## Start only the infrastructure (MySQL, Redis, Neo4j, Kafka, Debezium, ES, Kibana, Prometheus, Grafana)
+infra: ## Start only the infrastructure (MySQL, Redis, Kafka, ES, Kibana, Prometheus, Grafana)
 	docker compose up -d $(INFRA)
 
 up: ## Start everything including the app container
@@ -32,12 +32,6 @@ down: ## Stop everything
 
 logs: ## Tail app container logs
 	docker compose logs -f app
-
-cdc-status: ## Show the Debezium MySQL connector status
-	@curl -fsS localhost:8083/connectors/mysql-cdc/status; echo
-
-cdc-register: ## (Re)create the CDC user and register deployments/debezium/mysql-connector.json
-	docker compose up debezium-init
 
 clean: ## Stop everything and delete volumes
 	docker compose down -v
