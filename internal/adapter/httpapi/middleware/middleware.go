@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
-	"github.com/your-org/go-boilerplate/internal/metrics"
+	"zion/internal/metrics"
 )
 
 const (

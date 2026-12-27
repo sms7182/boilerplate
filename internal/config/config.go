@@ -20,6 +20,7 @@ type Config struct {
 	Redis   RedisConfig
 	Kafka   KafkaConfig
 	Elastic ElasticConfig
+	Limits  LimitConfig
 }
 
 type AppConfig struct {
@@ -56,16 +57,24 @@ func (c MySQLConfig) DSN() string {
 		c.User, c.Password, c.Host, c.Port, c.Name)
 }
 
-// RedisConfig — set REDIS_ENABLED=false to run without Redis.
+// RedisConfig — set REDIS_ENABLED=false to let MySQL decide all the time.
 type RedisConfig struct {
-	Enabled  bool
-	Addr     string
-	Password string
-	DB       int
+	Enabled   bool
+	Addr      string
+	Password  string
+	DB        int
+	KeyPrefix string
+}
+
+// LimitConfig protects MySQL while it decides about reservations.
+type LimitConfig struct {
+	DBMaxConcurrent int
+	DBMaxWait       time.Duration
 }
 
 // KafkaConfig — set KAFKA_ENABLED=false to run without Kafka entirely,
-// or KAFKA_CONSUMER_ENABLED=false to keep only the producer.
+// or KAFKA_CONSUMER_ENABLED=false to keep only the producer. At least one
+// running copy needs the consumer. Redis can only be used together with Kafka.
 type KafkaConfig struct {
 	Enabled          bool
 	ConsumerEnabled  bool
@@ -74,8 +83,7 @@ type KafkaConfig struct {
 	ConsumerGroup    string
 	TopicPartitions  int
 	TopicReplication int
-	UserEventsTopic  string
-	ConsumerMaxRetry int
+	CapacityTopic    string
 }
 
 // ElasticConfig — set ELASTIC_ENABLED=false to log to stdout only.
@@ -94,7 +102,7 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		App: AppConfig{
-			Name:            getEnv("APP_NAME", "go-boilerplate"),
+			Name:            getEnv("APP_NAME", "zion"),
 			Env:             getEnv("APP_ENV", "development"),
 			Port:            getEnv("APP_PORT", "8080"),
 			LogLevel:        getEnv("LOG_LEVEL", "info"),
@@ -116,21 +124,25 @@ func Load() (*Config, error) {
 			AutoMigrate:     getBool("MYSQL_AUTO_MIGRATE", true),
 		},
 		Redis: RedisConfig{
-			Enabled:  getBool("REDIS_ENABLED", true),
-			Addr:     getEnv("REDIS_ADDR", "localhost:6379"),
-			Password: getEnv("REDIS_PASSWORD", ""),
-			DB:       getInt("REDIS_DB", 0),
+			Enabled:   getBool("REDIS_ENABLED", true),
+			Addr:      getEnv("REDIS_ADDR", "localhost:6379"),
+			Password:  getEnv("REDIS_PASSWORD", ""),
+			DB:        getInt("REDIS_DB", 0),
+			KeyPrefix: getEnv("REDIS_KEY_PREFIX", "zion"),
+		},
+		Limits: LimitConfig{
+			DBMaxConcurrent: getInt("CAPACITY_DB_MAX_CONCURRENT", 20),
+			DBMaxWait:       getDuration("CAPACITY_DB_MAX_WAIT", 500*time.Millisecond),
 		},
 		Kafka: KafkaConfig{
 			Enabled:          getBool("KAFKA_ENABLED", true),
 			ConsumerEnabled:  getBool("KAFKA_CONSUMER_ENABLED", true),
 			Brokers:          getSlice("KAFKA_BROKERS", []string{"localhost:9092"}),
-			ClientID:         getEnv("KAFKA_CLIENT_ID", "go-boilerplate"),
-			ConsumerGroup:    getEnv("KAFKA_CONSUMER_GROUP", "go-boilerplate"),
+			ClientID:         getEnv("KAFKA_CLIENT_ID", "zion"),
+			ConsumerGroup:    getEnv("KAFKA_CONSUMER_GROUP", "zion"),
 			TopicPartitions:  getInt("KAFKA_TOPIC_PARTITIONS", 3),
 			TopicReplication: getInt("KAFKA_TOPIC_REPLICATION", 1),
-			UserEventsTopic:  getEnv("KAFKA_TOPIC_USER_EVENTS", "user.events"),
-			ConsumerMaxRetry: getInt("KAFKA_CONSUMER_MAX_RETRY", 3),
+			CapacityTopic:    getEnv("KAFKA_TOPIC_CAPACITY", "zion.capacity.transactions"),
 		},
 		Elastic: ElasticConfig{
 			Enabled:     getBool("ELASTIC_ENABLED", true),
@@ -159,6 +171,13 @@ func (c *Config) validate() error {
 	}
 	if c.Redis.Enabled && c.Redis.Addr == "" {
 		errs = append(errs, errors.New("REDIS_ADDR is required when REDIS_ENABLED=true"))
+	}
+	if c.Redis.Enabled && !c.Kafka.Enabled {
+		errs = append(errs, errors.New("REDIS_ENABLED=true needs KAFKA_ENABLED=true"))
+	}
+	if c.Limits.DBMaxConcurrent < 1 || c.Limits.DBMaxConcurrent >= c.MySQL.MaxOpenConns {
+		// The consumer and the mode check need connections too.
+		errs = append(errs, errors.New("CAPACITY_DB_MAX_CONCURRENT must be at least 1 and below MYSQL_MAX_OPEN_CONNS"))
 	}
 	if c.Kafka.Enabled && len(c.Kafka.Brokers) == 0 {
 		errs = append(errs, errors.New("KAFKA_BROKERS is required when KAFKA_ENABLED=true"))

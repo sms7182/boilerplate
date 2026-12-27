@@ -8,7 +8,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
 
-	"github.com/your-org/go-boilerplate/internal/health"
+	"zion/internal/health"
 )
 
 // ServiceRegistrar is implemented by each feature module's gRPC handler.

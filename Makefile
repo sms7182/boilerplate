@@ -20,7 +20,7 @@ run: ## Run the API locally (needs `make infra` first)
 build: ## Build binary to ./bin/api
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/$(APP) ./cmd/api
 
-test: ## Run tests
+test: ## Run tests (the e2e tests need make infra)
 	go test -race ./...
 
 vet: ## go vet

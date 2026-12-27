@@ -69,3 +69,15 @@ var (
 func RegisterDBStats(db *sql.DB, name string) {
 	prometheus.MustRegister(collectors.NewDBStatsCollector(db, name))
 }
+
+var (
+	CapacityRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "capacity_requests_total",
+		Help: "Reserve and cancel requests by type, mode and result (repeats merged into one).",
+	}, []string{"type", "mode", "result"})
+
+	CapacityMode = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "capacity_mode",
+		Help: "1 for the mode Zion is in: redis, draining, database or refilling.",
+	}, []string{"mode"})
+)

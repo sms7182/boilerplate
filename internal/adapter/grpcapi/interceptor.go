@@ -15,7 +15,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"github.com/your-org/go-boilerplate/internal/metrics"
+	"zion/internal/metrics"
 )
 
 // RequestIDKey is the metadata key; same name as the HTTP X-Request-ID header.

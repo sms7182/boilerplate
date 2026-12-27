@@ -10,7 +10,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esutil"
 
-	"github.com/your-org/go-boilerplate/internal/config"
+	"zion/internal/config"
 )
 
 // elasticWriter implements zapcore.WriteSyncer. Each zap entry (one JSON

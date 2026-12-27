@@ -6,8 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
 
-	"github.com/your-org/go-boilerplate/internal/adapter/httpapi/middleware"
-	"github.com/your-org/go-boilerplate/internal/health"
+	"zion/internal/adapter/httpapi/middleware"
+	"zion/internal/health"
 )
 
 // RouteRegistrar is implemented by each feature module's handler.

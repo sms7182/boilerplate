@@ -5,11 +5,12 @@ package health
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/your-org/go-boilerplate/internal/metrics"
+	"zion/internal/metrics"
 )
 
 type CheckFunc func(ctx context.Context) error
@@ -26,19 +27,29 @@ type Report struct {
 }
 
 type Registry struct {
-	mu      sync.RWMutex
-	checks  map[string]CheckFunc
-	timeout time.Duration
+	mu       sync.RWMutex
+	checks   map[string]CheckFunc
+	optional map[string]bool
+	timeout  time.Duration
 }
 
 func NewRegistry(timeout time.Duration) *Registry {
-	return &Registry{checks: map[string]CheckFunc{}, timeout: timeout}
+	return &Registry{checks: map[string]CheckFunc{}, optional: map[string]bool{}, timeout: timeout}
 }
 
 func (r *Registry) Register(name string, fn CheckFunc) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.checks[name] = fn
+}
+
+// RegisterOptional adds a check that is reported but never makes the app
+// unready, because it keeps working without this dependency.
+func (r *Registry) RegisterOptional(name string, fn CheckFunc) {
+	r.Register(name, fn)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.optional[name] = true
 }
 
 func (r *Registry) Names() []string {
@@ -56,10 +67,7 @@ func (r *Registry) Names() []string {
 // and updates the dependency_up gauge.
 func (r *Registry) Run(ctx context.Context) Report {
 	r.mu.RLock()
-	checks := make(map[string]CheckFunc, len(r.checks))
-	for k, v := range r.checks {
-		checks[k] = v
-	}
+	checks, optional := maps.Clone(r.checks), maps.Clone(r.optional)
 	r.mu.RUnlock()
 
 	report := Report{Status: "up", Checks: make(map[string]Result, len(checks))}
@@ -84,7 +92,7 @@ func (r *Registry) Run(ctx context.Context) Report {
 
 			mu.Lock()
 			report.Checks[name] = res
-			if err != nil {
+			if err != nil && !optional[name] {
 				report.Status = "down"
 			}
 			mu.Unlock()

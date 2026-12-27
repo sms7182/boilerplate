@@ -35,3 +35,13 @@ func TestRegistryTimeout(t *testing.T) {
 		t.Fatalf("expected slow check to time out, got %+v", got)
 	}
 }
+
+func TestOptionalCheckKeepsTheAppReady(t *testing.T) {
+	r := NewRegistry(time.Second)
+	r.Register("mysql", func(context.Context) error { return nil })
+	r.RegisterOptional("redis", func(context.Context) error { return errors.New("down") })
+	got := r.Run(context.Background())
+	if got.Status != "up" || got.Checks["redis"].Status != "down" {
+		t.Fatalf("got %+v", got)
+	}
+}

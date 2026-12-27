@@ -2,7 +2,7 @@ apiVersion: 1
 
 providers:
   - name: default
-    folder: Go Boilerplate
+    folder: Zion
     type: file
     disableDeletion: false
     allowUiUpdates: true

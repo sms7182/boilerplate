@@ -7,7 +7,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
-	"github.com/your-org/go-boilerplate/internal/health"
+	"zion/internal/health"
 )
 
 // ReadyService is the health-check service name that also checks dependencies.

@@ -5,7 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/your-org/go-boilerplate/internal/health"
+	"zion/internal/health"
 )
 
 // liveHandler: the process is up (no dependency checks).

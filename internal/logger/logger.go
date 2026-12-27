@@ -10,7 +10,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/your-org/go-boilerplate/internal/config"
+	"zion/internal/config"
 )
 
 // New returns the logger and a cleanup func that flushes pending logs.
