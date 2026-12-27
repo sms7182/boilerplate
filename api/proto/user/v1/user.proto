@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package user.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/your-org/go-boilerplate/api/gen/user/v1;userv1";
+
+// UserService is the gRPC counterpart of /api/v1/users. Both call the same
+// user.Service, so they share behaviour and validation rules.
+service UserService {
+  // INVALID_ARGUMENT on bad input, ALREADY_EXISTS if the email is taken.
+  rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
+  // NOT_FOUND if there is no such user.
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+  // Newest users first.
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+}
+
+message User {
+  uint64 id = 1;
+  string name = 2;
+  string email = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+message CreateUserRequest {
+  string name = 1; // 2-100 characters
+  string email = 2;
+}
+
+message CreateUserResponse {
+  User user = 1;
+}
+
+message GetUserRequest {
+  uint64 id = 1;
+}
+
+message GetUserResponse {
+  User user = 1;
+}
+
+message ListUsersRequest {
+  int32 limit = 1; // 1-100, 0 or unset = 20
+  int32 offset = 2;
+}
+
+message ListUsersResponse {
+  repeated User users = 1;
+  int64 total = 2;
+  int32 limit = 3; // the limit actually applied
+  int32 offset = 4;
+}

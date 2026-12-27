@@ -1,13 +1,18 @@
 APP      := api
+BUF      := go run github.com/bufbuild/buf/cmd/buf@v1.76.0
 INFRA    := mysql redis kafka kafka-ui elasticsearch kibana prometheus grafana
 
-.PHONY: help tidy run build test vet infra up down logs clean
+.PHONY: help tidy proto run build test vet infra up down logs clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-8s\033[0m %s\n", $$1, $$2}'
 
 tidy: ## go mod tidy
 	go mod tidy
+
+proto: ## Lint .proto files and regenerate api/gen (first run downloads buf)
+	$(BUF) lint
+	$(BUF) generate
 
 run: ## Run the API locally (needs `make infra` first)
 	go run ./cmd/api

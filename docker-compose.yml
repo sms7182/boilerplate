@@ -3,10 +3,12 @@ name: go-boilerplate
 services:
   app:
     build: .
-    ports: ["8080:8080"]
+    ports: ["8080:8080", "50051:50051"] # HTTP, gRPC
     environment:
       APP_ENV: development
       LOG_LEVEL: info
+      GRPC_ENABLED: "true"
+      GRPC_PORT: "50051"
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_USER: app

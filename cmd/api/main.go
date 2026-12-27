@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,10 +13,12 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
 
 	"github.com/your-org/go-boilerplate/internal/cache"
 	"github.com/your-org/go-boilerplate/internal/config"
 	"github.com/your-org/go-boilerplate/internal/database"
+	"github.com/your-org/go-boilerplate/internal/grpcserver"
 	"github.com/your-org/go-boilerplate/internal/health"
 	"github.com/your-org/go-boilerplate/internal/logger"
 	"github.com/your-org/go-boilerplate/internal/messaging"
@@ -43,6 +46,7 @@ func run() error {
 	defer flushLogs()
 
 	log.Info("starting",
+		zap.Bool("grpc_enabled", cfg.GRPC.Enabled),
 		zap.Bool("redis_enabled", cfg.Redis.Enabled),
 		zap.Bool("kafka_enabled", cfg.Kafka.Enabled),
 		zap.Bool("kafka_consumer_enabled", cfg.Kafka.Enabled && cfg.Kafka.ConsumerEnabled),
@@ -140,6 +144,29 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	// ---------------------------------------------------------------- gRPC (optional: GRPC_ENABLED)
+	// Same services as the HTTP modules above, for service-to-service calls.
+	var (
+		grpcSrv *grpc.Server
+		grpcLis net.Listener
+	)
+	if cfg.GRPC.Enabled {
+		grpcLis, err = net.Listen("tcp", ":"+cfg.GRPC.Port)
+		if err != nil {
+			return fmt.Errorf("grpc listen: %w", err)
+		}
+		grpcSrv = grpcserver.New(grpcserver.Deps{
+			Log:        log,
+			Health:     healthChecks,
+			Reflection: cfg.GRPC.Reflection,
+			Modules: []grpcserver.ServiceRegistrar{
+				user.NewGRPCHandler(userSvc),
+			},
+		})
+	} else {
+		log.Info("grpc disabled")
+	}
+
 	// ---------------------------------------------------------------- start
 	var wg sync.WaitGroup
 	for _, c := range consumers {
@@ -152,13 +179,21 @@ func run() error {
 
 	go healthChecks.StartBackground(ctx, 15*time.Second)
 
-	serverErr := make(chan error, 1)
+	serverErr := make(chan error, 2)
 	go func() {
 		log.Info("http server listening", zap.String("addr", srv.Addr))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
+			serverErr <- fmt.Errorf("http server: %w", err)
 		}
 	}()
+	if grpcSrv != nil {
+		go func() {
+			log.Info("grpc server listening", zap.String("addr", grpcLis.Addr().String()))
+			if err := grpcSrv.Serve(grpcLis); err != nil {
+				serverErr <- fmt.Errorf("grpc server: %w", err)
+			}
+		}()
+	}
 
 	// ---------------------------------------------------------------- graceful shutdown
 	var runErr error
@@ -166,12 +201,20 @@ func run() error {
 	case <-ctx.Done():
 		log.Info("shutdown signal received")
 	case runErr = <-serverErr:
-		log.Error("http server failed", zap.Error(runErr))
+		log.Error("server failed", zap.Error(runErr))
 	}
 	stop() // cancels ctx -> consumers & background health loop stop
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.App.ShutdownTimeout)
 	defer cancel()
+	// Drain both servers at the same time so they share the timeout.
+	if grpcSrv != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stopGRPC(shutdownCtx, grpcSrv)
+		}()
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Error("http server shutdown", zap.Error(err))
 	}
@@ -185,4 +228,19 @@ func run() error {
 
 	log.Info("shutdown complete")
 	return runErr // deferred: close producer, redis, mysql, flush logs
+}
+
+// stopGRPC waits for running calls to finish, and cuts them off when ctx ends.
+func stopGRPC(ctx context.Context, s *grpc.Server) {
+	done := make(chan struct{})
+	go func() {
+		s.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		s.Stop()
+		<-done
+	}
 }

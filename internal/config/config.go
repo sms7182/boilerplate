@@ -15,6 +15,7 @@ import (
 
 type Config struct {
 	App     AppConfig
+	GRPC    GRPCConfig
 	MySQL   MySQLConfig
 	Redis   RedisConfig
 	Kafka   KafkaConfig
@@ -30,6 +31,13 @@ type AppConfig struct {
 }
 
 func (a AppConfig) IsProduction() bool { return a.Env == "production" }
+
+// GRPCConfig — set GRPC_ENABLED=false to serve HTTP only.
+type GRPCConfig struct {
+	Enabled    bool
+	Port       string
+	Reflection bool // defaults to on, except in production
+}
 
 type MySQLConfig struct {
 	Host            string
@@ -92,6 +100,10 @@ func Load() (*Config, error) {
 			LogLevel:        getEnv("LOG_LEVEL", "info"),
 			ShutdownTimeout: getDuration("APP_SHUTDOWN_TIMEOUT", 15*time.Second),
 		},
+		GRPC: GRPCConfig{
+			Enabled: getBool("GRPC_ENABLED", true),
+			Port:    getEnv("GRPC_PORT", "50051"),
+		},
 		MySQL: MySQLConfig{
 			Host:            getEnv("MYSQL_HOST", "localhost"),
 			Port:            getEnv("MYSQL_PORT", "3306"),
@@ -129,6 +141,8 @@ func Load() (*Config, error) {
 		},
 	}
 
+	cfg.GRPC.Reflection = getBool("GRPC_REFLECTION", !cfg.App.IsProduction())
+
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -139,6 +153,9 @@ func (c *Config) validate() error {
 	var errs []error
 	if c.MySQL.Host == "" || c.MySQL.Name == "" {
 		errs = append(errs, errors.New("MYSQL_HOST and MYSQL_DATABASE are required"))
+	}
+	if c.GRPC.Enabled && c.GRPC.Port == c.App.Port {
+		errs = append(errs, errors.New("GRPC_PORT must differ from APP_PORT"))
 	}
 	if c.Redis.Enabled && c.Redis.Addr == "" {
 		errs = append(errs, errors.New("REDIS_ADDR is required when REDIS_ENABLED=true"))

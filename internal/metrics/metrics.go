@@ -27,6 +27,22 @@ var (
 		Help: "HTTP requests currently being served.",
 	})
 
+	GRPCRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "grpc_requests_total",
+		Help: "Total gRPC requests by full method and status code.",
+	}, []string{"method", "code"})
+
+	GRPCRequestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "grpc_request_duration_seconds",
+		Help:    "gRPC request latency by full method.",
+		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
+	}, []string{"method"})
+
+	GRPCRequestsInFlight = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "grpc_requests_in_flight",
+		Help: "gRPC requests currently being served.",
+	})
+
 	KafkaMessagesProduced = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "kafka_messages_produced_total",
 		Help: "Kafka messages produced by topic and status (ok|error).",

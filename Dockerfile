@@ -11,6 +11,6 @@ RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" 
 # ---- run ----
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/api /api
-EXPOSE 8080
+EXPOSE 8080 50051
 USER nonroot:nonroot
 ENTRYPOINT ["/api"]
