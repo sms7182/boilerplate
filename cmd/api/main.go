@@ -15,16 +15,17 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 
-	"github.com/your-org/go-boilerplate/internal/cache"
+	"github.com/your-org/go-boilerplate/internal/adapter/cache"
+	"github.com/your-org/go-boilerplate/internal/adapter/database"
+	"github.com/your-org/go-boilerplate/internal/adapter/grpcapi"
+	"github.com/your-org/go-boilerplate/internal/adapter/httpapi"
+	"github.com/your-org/go-boilerplate/internal/adapter/messaging"
 	"github.com/your-org/go-boilerplate/internal/config"
-	"github.com/your-org/go-boilerplate/internal/database"
-	"github.com/your-org/go-boilerplate/internal/grpcserver"
+	"github.com/your-org/go-boilerplate/internal/domain"
 	"github.com/your-org/go-boilerplate/internal/health"
 	"github.com/your-org/go-boilerplate/internal/logger"
-	"github.com/your-org/go-boilerplate/internal/messaging"
 	"github.com/your-org/go-boilerplate/internal/metrics"
-	"github.com/your-org/go-boilerplate/internal/server"
-	"github.com/your-org/go-boilerplate/internal/user"
+	"github.com/your-org/go-boilerplate/internal/usecase"
 )
 
 func main() {
@@ -72,13 +73,13 @@ func run() error {
 	healthChecks.Register("mysql", sqlDB.PingContext)
 
 	if cfg.MySQL.AutoMigrate {
-		if err := db.AutoMigrate(&user.User{}); err != nil {
+		if err := db.AutoMigrate(&domain.User{}); err != nil {
 			return fmt.Errorf("auto migrate: %w", err)
 		}
 	}
 
 	// Options for the user module. Redis/Kafka only get added when enabled.
-	var userOpts []user.Option
+	var userOpts []usecase.UserOption
 
 	// ---------------------------------------------------------------- Redis (optional: REDIS_ENABLED)
 	if cfg.Redis.Enabled {
@@ -89,7 +90,7 @@ func run() error {
 		defer rdb.Close()
 
 		healthChecks.Register("redis", rdb.Ping)
-		userOpts = append(userOpts, user.WithCache(rdb, 5*time.Minute))
+		userOpts = append(userOpts, usecase.WithUserCache(rdb, 5*time.Minute))
 		log.Info("redis connected", zap.String("addr", cfg.Redis.Addr))
 	} else {
 		log.Info("redis disabled")
@@ -110,12 +111,12 @@ func run() error {
 		healthChecks.Register("kafka", func(ctx context.Context) error {
 			return messaging.Ping(ctx, brokers)
 		})
-		userOpts = append(userOpts, user.WithPublisher(producer, cfg.Kafka.UserEventsTopic))
+		userOpts = append(userOpts, usecase.WithUserPublisher(producer, cfg.Kafka.UserEventsTopic))
 
 		if cfg.Kafka.ConsumerEnabled {
 			// Add more consumers here: one per topic/handler.
 			consumers = append(consumers,
-				messaging.NewConsumer(cfg.Kafka, cfg.Kafka.UserEventsTopic, user.NewEventHandler(log), log),
+				messaging.NewConsumer(cfg.Kafka, cfg.Kafka.UserEventsTopic, messaging.NewUserEventHandler(log), log),
 			)
 		}
 		log.Info("kafka enabled", zap.Strings("brokers", brokers))
@@ -124,14 +125,14 @@ func run() error {
 	}
 
 	// ---------------------------------------------------------------- modules
-	userSvc := user.NewService(user.NewRepository(db), log, userOpts...)
+	userSvc := usecase.NewUserService(database.NewUserRepository(db), log, userOpts...)
 
-	router := server.NewRouter(server.Deps{
+	router := httpapi.NewRouter(httpapi.Deps{
 		Log:        log,
 		Health:     healthChecks,
 		Production: cfg.App.IsProduction(),
-		Modules: []server.RouteRegistrar{
-			user.NewHandler(userSvc),
+		Modules: []httpapi.RouteRegistrar{
+			httpapi.NewUserHandler(userSvc),
 		},
 	})
 
@@ -155,12 +156,12 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("grpc listen: %w", err)
 		}
-		grpcSrv = grpcserver.New(grpcserver.Deps{
+		grpcSrv = grpcapi.New(grpcapi.Deps{
 			Log:        log,
 			Health:     healthChecks,
 			Reflection: cfg.GRPC.Reflection,
-			Modules: []grpcserver.ServiceRegistrar{
-				user.NewGRPCHandler(userSvc),
+			Modules: []grpcapi.ServiceRegistrar{
+				grpcapi.NewUserHandler(userSvc),
 			},
 		})
 	} else {

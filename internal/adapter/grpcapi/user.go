@@ -1,4 +1,4 @@
-package user
+package grpcapi
 
 import (
 	"context"
@@ -11,22 +11,24 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	userv1 "github.com/your-org/go-boilerplate/api/gen/user/v1"
+	"github.com/your-org/go-boilerplate/internal/domain"
+	"github.com/your-org/go-boilerplate/internal/usecase"
 )
 
-// GRPCHandler exposes the same Service as Handler, over gRPC.
-type GRPCHandler struct {
+// UserHandler exposes the same UserService as httpapi.UserHandler.
+type UserHandler struct {
 	userv1.UnimplementedUserServiceServer
-	svc *Service
+	svc *usecase.UserService
 }
 
-func NewGRPCHandler(svc *Service) *GRPCHandler { return &GRPCHandler{svc: svc} }
+func NewUserHandler(svc *usecase.UserService) *UserHandler { return &UserHandler{svc: svc} }
 
-func (h *GRPCHandler) RegisterGRPC(s grpc.ServiceRegistrar) {
+func (h *UserHandler) RegisterGRPC(s grpc.ServiceRegistrar) {
 	userv1.RegisterUserServiceServer(s, h)
 }
 
-func (h *GRPCHandler) CreateUser(ctx context.Context, in *userv1.CreateUserRequest) (*userv1.CreateUserResponse, error) {
-	req := CreateUserRequest{Name: in.GetName(), Email: in.GetEmail()}
+func (h *UserHandler) CreateUser(ctx context.Context, in *userv1.CreateUserRequest) (*userv1.CreateUserResponse, error) {
+	req := usecase.CreateUserRequest{Name: in.GetName(), Email: in.GetEmail()}
 	// Same `binding` tags that ShouldBindJSON checks for HTTP.
 	if err := binding.Validator.ValidateStruct(&req); err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -38,7 +40,7 @@ func (h *GRPCHandler) CreateUser(ctx context.Context, in *userv1.CreateUserReque
 	return &userv1.CreateUserResponse{User: toProto(u)}, nil
 }
 
-func (h *GRPCHandler) GetUser(ctx context.Context, in *userv1.GetUserRequest) (*userv1.GetUserResponse, error) {
+func (h *UserHandler) GetUser(ctx context.Context, in *userv1.GetUserRequest) (*userv1.GetUserResponse, error) {
 	u, err := h.svc.Get(ctx, uint(in.GetId()))
 	if err != nil {
 		return nil, grpcError(err)
@@ -46,12 +48,12 @@ func (h *GRPCHandler) GetUser(ctx context.Context, in *userv1.GetUserRequest) (*
 	return &userv1.GetUserResponse{User: toProto(u)}, nil
 }
 
-func (h *GRPCHandler) ListUsers(ctx context.Context, in *userv1.ListUsersRequest) (*userv1.ListUsersResponse, error) {
+func (h *UserHandler) ListUsers(ctx context.Context, in *userv1.ListUsersRequest) (*userv1.ListUsersResponse, error) {
 	limit := int(in.GetLimit())
 	if limit == 0 { // proto3 can't tell 0 from unset
-		limit = 20
+		limit = usecase.DefaultLimit
 	}
-	res, err := h.svc.List(ctx, clamp(limit, 1, 100), max(int(in.GetOffset()), 0))
+	res, err := h.svc.List(ctx, limit, int(in.GetOffset()))
 	if err != nil {
 		return nil, grpcError(err)
 	}
@@ -72,16 +74,16 @@ func (h *GRPCHandler) ListUsers(ctx context.Context, in *userv1.ListUsersRequest
 // as is; the interceptor logs it and answers INTERNAL without the details.
 func grpcError(err error) error {
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrUserNotFound):
 		return status.Error(codes.NotFound, err.Error())
-	case errors.Is(err, ErrEmailTaken):
+	case errors.Is(err, domain.ErrEmailTaken):
 		return status.Error(codes.AlreadyExists, err.Error())
 	default:
 		return err
 	}
 }
 
-func toProto(u *User) *userv1.User {
+func toProto(u *domain.User) *userv1.User {
 	return &userv1.User{
 		Id:        uint64(u.ID),
 		Name:      u.Name,

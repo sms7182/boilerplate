@@ -1,4 +1,4 @@
-package user
+package httpapi
 
 import (
 	"errors"
@@ -6,23 +6,26 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/your-org/go-boilerplate/internal/domain"
+	"github.com/your-org/go-boilerplate/internal/usecase"
 )
 
-type Handler struct {
-	svc *Service
+type UserHandler struct {
+	svc *usecase.UserService
 }
 
-func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
+func NewUserHandler(svc *usecase.UserService) *UserHandler { return &UserHandler{svc: svc} }
 
-func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
+func (h *UserHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/users")
 	g.POST("", h.create)
 	g.GET("", h.list)
 	g.GET("/:id", h.get)
 }
 
-func (h *Handler) create(c *gin.Context) {
-	var req CreateUserRequest
+func (h *UserHandler) create(c *gin.Context) {
+	var req usecase.CreateUserRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -35,7 +38,7 @@ func (h *Handler) create(c *gin.Context) {
 	c.JSON(http.StatusCreated, u)
 }
 
-func (h *Handler) get(c *gin.Context) {
+func (h *UserHandler) get(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
@@ -49,9 +52,9 @@ func (h *Handler) get(c *gin.Context) {
 	c.JSON(http.StatusOK, u)
 }
 
-func (h *Handler) list(c *gin.Context) {
-	limit := clamp(atoiDefault(c.Query("limit"), 20), 1, 100)
-	offset := max(atoiDefault(c.Query("offset"), 0), 0)
+func (h *UserHandler) list(c *gin.Context) {
+	limit := atoiDefault(c.Query("limit"), usecase.DefaultLimit)
+	offset := atoiDefault(c.Query("offset"), 0)
 
 	res, err := h.svc.List(c.Request.Context(), limit, offset)
 	if err != nil {
@@ -61,11 +64,11 @@ func (h *Handler) list(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-func (h *Handler) fail(c *gin.Context, err error) {
+func (h *UserHandler) fail(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, domain.ErrUserNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	case errors.Is(err, ErrEmailTaken):
+	case errors.Is(err, domain.ErrEmailTaken):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	default:
 		_ = c.Error(err) // picked up by the access-log middleware
@@ -79,5 +82,3 @@ func atoiDefault(s string, def int) int {
 	}
 	return def
 }
-
-func clamp(v, lo, hi int) int { return min(max(v, lo), hi) }

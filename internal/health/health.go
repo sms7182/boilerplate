@@ -1,16 +1,13 @@
-// Package health runs dependency checks (MySQL, Redis, Kafka, ...) and
-// exposes liveness / readiness endpoints. Only dependencies that were
+// Package health runs dependency checks (MySQL, Redis, Kafka, ...). The HTTP
+// and gRPC adapters expose them as liveness / readiness endpoints. Only dependencies that were
 // actually enabled in main.go get registered.
 package health
 
 import (
 	"context"
-	"net/http"
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/gin-gonic/gin"
 
 	"github.com/your-org/go-boilerplate/internal/metrics"
 )
@@ -111,19 +108,4 @@ func (r *Registry) StartBackground(ctx context.Context, interval time.Duration) 
 			r.Run(ctx)
 		}
 	}
-}
-
-// LiveHandler: the process is up (no dependency checks).
-func (r *Registry) LiveHandler(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "up"})
-}
-
-// ReadyHandler: 200 if every registered dependency is healthy, else 503.
-func (r *Registry) ReadyHandler(c *gin.Context) {
-	report := r.Run(c.Request.Context())
-	code := http.StatusOK
-	if report.Status != "up" {
-		code = http.StatusServiceUnavailable
-	}
-	c.JSON(code, report)
 }

@@ -1,6 +1,6 @@
-// Package grpcserver builds the gRPC server and wires services. It is the
-// gRPC counterpart of package server (HTTP/gin).
-package grpcserver
+// Package grpcapi is the gRPC adapter: server, interceptor and handlers. It
+// is the counterpart of package httpapi.
+package grpcapi
 
 import (
 	"go.uber.org/zap"

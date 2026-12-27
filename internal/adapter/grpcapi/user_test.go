@@ -1,4 +1,4 @@
-package user_test
+package grpcapi_test
 
 import (
 	"context"
@@ -18,20 +18,21 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	userv1 "github.com/your-org/go-boilerplate/api/gen/user/v1"
-	"github.com/your-org/go-boilerplate/internal/grpcserver"
+	"github.com/your-org/go-boilerplate/internal/adapter/grpcapi"
+	"github.com/your-org/go-boilerplate/internal/domain"
 	"github.com/your-org/go-boilerplate/internal/health"
-	"github.com/your-org/go-boilerplate/internal/user"
+	"github.com/your-org/go-boilerplate/internal/usecase"
 )
 
 type fakeRepo struct {
-	users     []user.User
+	users     []domain.User
 	lastLimit int
 }
 
-func (r *fakeRepo) Create(_ context.Context, u *user.User) error {
+func (r *fakeRepo) Create(_ context.Context, u *domain.User) error {
 	for _, x := range r.users {
 		if x.Email == u.Email {
-			return user.ErrEmailTaken
+			return domain.ErrEmailTaken
 		}
 	}
 	u.ID, u.CreatedAt = uint(len(r.users)+1), time.Now()
@@ -39,31 +40,31 @@ func (r *fakeRepo) Create(_ context.Context, u *user.User) error {
 	return nil
 }
 
-func (r *fakeRepo) GetByID(_ context.Context, id uint) (*user.User, error) {
+func (r *fakeRepo) GetByID(_ context.Context, id uint) (*domain.User, error) {
 	switch {
 	case id == 500:
 		return nil, errors.New("secret db detail")
 	case id == 501:
 		panic("boom")
 	case id == 0 || int(id) > len(r.users):
-		return nil, user.ErrNotFound
+		return nil, domain.ErrUserNotFound
 	}
 	return &r.users[id-1], nil
 }
 
-func (r *fakeRepo) List(_ context.Context, limit, _ int) ([]user.User, int64, error) {
+func (r *fakeRepo) List(_ context.Context, limit, _ int) ([]domain.User, int64, error) {
 	r.lastLimit = limit
 	return r.users, int64(len(r.users)), nil
 }
 
 // dial starts the real server (interceptors included) on an in-memory listener.
-func dial(t *testing.T, repo user.Repository, checks *health.Registry) *grpc.ClientConn {
+func dial(t *testing.T, repo usecase.UserRepository, checks *health.Registry) *grpc.ClientConn {
 	t.Helper()
 	log := zap.NewNop()
-	srv := grpcserver.New(grpcserver.Deps{
+	srv := grpcapi.New(grpcapi.Deps{
 		Log:     log,
 		Health:  checks,
-		Modules: []grpcserver.ServiceRegistrar{user.NewGRPCHandler(user.NewService(repo, log))},
+		Modules: []grpcapi.ServiceRegistrar{grpcapi.NewUserHandler(usecase.NewUserService(repo, log))},
 	})
 	lis := bufconn.Listen(1 << 20)
 	go func() { _ = srv.Serve(lis) }()
@@ -133,10 +134,10 @@ func TestGRPCInterceptor(t *testing.T) {
 	}
 
 	var header metadata.MD
-	_, err := c.ListUsers(metadata.AppendToOutgoingContext(ctx, grpcserver.RequestIDKey, "abc"),
+	_, err := c.ListUsers(metadata.AppendToOutgoingContext(ctx, grpcapi.RequestIDKey, "abc"),
 		&userv1.ListUsersRequest{}, grpc.Header(&header))
 	wantCode(t, err, codes.OK)
-	if v := header.Get(grpcserver.RequestIDKey); len(v) != 1 || v[0] != "abc" {
+	if v := header.Get(grpcapi.RequestIDKey); len(v) != 1 || v[0] != "abc" {
 		t.Fatalf("request id not echoed: %v", v)
 	}
 }
@@ -149,8 +150,8 @@ func TestGRPCHealth(t *testing.T) {
 	defer cancel()
 
 	for service, want := range map[string]healthpb.HealthCheckResponse_ServingStatus{
-		"":                      healthpb.HealthCheckResponse_SERVING,
-		grpcserver.ReadyService: healthpb.HealthCheckResponse_NOT_SERVING,
+		"":                   healthpb.HealthCheckResponse_SERVING,
+		grpcapi.ReadyService: healthpb.HealthCheckResponse_NOT_SERVING,
 	} {
 		res, err := c.Check(ctx, &healthpb.HealthCheckRequest{Service: service})
 		wantCode(t, err, codes.OK)

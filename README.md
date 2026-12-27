@@ -51,12 +51,12 @@ Creating a user publishes a `user.created` event to `user.events`; the consumer 
 
 ## gRPC
 
-New services can call this project over gRPC, while existing clients keep using the HTTP API. Both run in the same process and call the same `user.Service`, so business logic and validation rules live in one place:
+New services can call this project over gRPC, while existing clients keep using the HTTP API. Both run in the same process and call the same `usecase.UserService`, so business logic and validation rules live in one place:
 
 ```
-HTTP  :8080   user.Handler      ─┐
-                                 ├─> user.Service -> repository / cache / events
-gRPC  :50051  user.GRPCHandler  ─┘
+HTTP  :8080   httpapi.UserHandler  ─┐
+                                    ├─> usecase.UserService -> repository / cache / events
+gRPC  :50051  grpcapi.UserHandler  ─┘
 ```
 
 | gRPC | HTTP |
@@ -109,23 +109,23 @@ GRPC_ENABLED=false            # HTTP only
 In `main.go` the pattern is:
 
 ```go
-var userOpts []user.Option
+var userOpts []usecase.UserOption
 
 if cfg.Redis.Enabled {
     rdb, err := cache.NewRedis(cfg.Redis)
     ...
     healthChecks.Register("redis", rdb.Ping)
-    userOpts = append(userOpts, user.WithCache(rdb, 5*time.Minute))
+    userOpts = append(userOpts, usecase.WithUserCache(rdb, 5*time.Minute))
 }
 
 if cfg.Kafka.Enabled {
     producer := messaging.NewProducer(cfg.Kafka, log)
     healthChecks.Register("kafka", ...)
-    userOpts = append(userOpts, user.WithPublisher(producer, cfg.Kafka.UserEventsTopic))
+    userOpts = append(userOpts, usecase.WithUserPublisher(producer, cfg.Kafka.UserEventsTopic))
     if cfg.Kafka.ConsumerEnabled { consumers = append(consumers, messaging.NewConsumer(...)) }
 }
 
-userSvc := user.NewService(repo, log, userOpts...)
+userSvc := usecase.NewUserService(database.NewUserRepository(db), log, userOpts...)
 ```
 
 Services take Redis/Kafka through small interfaces + functional options, so a disabled dependency is just an option that isn't passed.
@@ -138,23 +138,40 @@ api/
   proto/                        .proto files (the gRPC contract)
   gen/                          generated Go code, importable by other services (`make proto`)
 internal/
+  domain/                       entities, domain errors, events — imports nothing from the project
+  usecase/                      application logic + the interfaces it needs (repository, cache, publisher)
+  adapter/
+    httpapi/                    gin router, handlers, middleware/ (request-id, access log, metrics, panic recovery)
+    grpcapi/                    gRPC server, handlers, interceptor (same jobs as the HTTP middleware)
+    database/                   GORM MySQL connection (retry, pool, zap-backed logs) + repositories
+    cache/                      Redis wrapper
+    messaging/                  Kafka producer, consumer (retry + metrics), topic creation, event handlers
   config/                       env/.env loading + validation
   logger/                       zap + async Elasticsearch bulk writer
-  database/                     GORM MySQL connection (retry, pool, zap-backed GORM logs)
-  cache/                        Redis wrapper
-  messaging/                    Kafka producer, consumer (retry + metrics), topic creation, health ping
   metrics/                      Prometheus metric definitions
-  health/                       health-check registry + /live /ready handlers
-  grpcserver/                   gRPC server, health, interceptor (request-id, access log, metrics, panic recovery)
-  server/                       gin router
-  server/middleware/            request-id, access log, metrics, panic recovery
-  user/                         example module: model → repository → service → HTTP + gRPC handlers (+ Kafka event handler)
+  health/                       health-check registry
 deployments/
   prometheus/prometheus.yml
   grafana/provisioning/         Prometheus + Elasticsearch datasources, dashboard provider
   grafana/dashboards/           Service overview dashboard
 docker-compose.yml              MySQL, Redis, Kafka (KRaft), Kafka UI, ES, Kibana, Prometheus, Grafana, app
 ```
+
+### Clean architecture rules
+
+```
+adapter ──> usecase ──> domain
+```
+
+Imports only point inwards. `domain` and `usecase` never import `adapter`, gin, GORM, Redis or Kafka; `main.go` connects the layers.
+
+| What | Where | Only there |
+|---|---|---|
+| Queries | `adapter/database/*_repository.go` | one method per query, reused by every use case |
+| Rules and logic | `usecase` | so HTTP and gRPC never repeat them |
+| Request/response mapping | `adapter/httpapi`, `adapter/grpcapi` | read the request, call the use case, map the result |
+
+One deliberate shortcut: `domain.User` carries its `gorm` and `json` tags, so there is one struct instead of a copy per layer.
 
 ## Health checks
 
@@ -199,16 +216,19 @@ Every log line is JSON with `@timestamp`, `level`, `message`, `service`, `env`, 
 
 ## Adding a new module
 
-1. Copy `internal/user` → `internal/order`, rename types.
-2. Add the model to `db.AutoMigrate(...)` in `main.go` (or use a migration tool for production).
-3. Build the service with whichever options it needs and add its handler to `server.Deps.Modules`.
-4. For gRPC, add `api/proto/order/v1/order.proto`, run `make proto`, and add the gRPC handler to `grpcserver.Deps.Modules`.
+For an `Order`, using the `User` files as the template:
+
+1. `internal/domain/order.go` — entity and errors. Add it to `db.AutoMigrate(...)` in `main.go` (or use a migration tool for production).
+2. `internal/usecase/order.go` — `OrderService` and the `OrderRepository` interface.
+3. `internal/adapter/database/order_repository.go` — the queries.
+4. `internal/adapter/httpapi/order.go` — HTTP handler; add it to `httpapi.Deps.Modules` in `main.go`.
+5. For gRPC, `api/proto/order/v1/order.proto`, `make proto`, then `internal/adapter/grpcapi/order.go`; add it to `grpcapi.Deps.Modules`.
 
 ## Adding a Kafka consumer
 
 ```go
 consumers = append(consumers,
-    messaging.NewConsumer(cfg.Kafka, "order.events", order.NewEventHandler(log), log),
+    messaging.NewConsumer(cfg.Kafka, "order.events", messaging.NewOrderEventHandler(log), log),
 )
 ```
 
@@ -216,7 +236,7 @@ Handlers return an error to be retried (`KAFKA_CONSUMER_MAX_RETRY`); after that 
 
 ## Notes for production
 
-- The gRPC port has no TLS or authentication (nor does the HTTP API). Keep it on a private network, or add TLS/mTLS and an auth interceptor in `internal/grpcserver`.
+- The gRPC port has no TLS or authentication (nor does the HTTP API). Keep it on a private network, or add TLS/mTLS and an auth interceptor in `internal/adapter/grpcapi`.
 - Set `APP_ENV=production` (JSON stdout logs, gin release mode) and `MYSQL_AUTO_MIGRATE=false` with a real migration tool (golang-migrate, atlas, goose).
 - Enable Elasticsearch security and set `ELASTIC_USERNAME` / `ELASTIC_PASSWORD`.
 - Events are published after the DB commit, best-effort. Use the outbox pattern if you need guaranteed delivery.

@@ -1,13 +1,13 @@
-// Package server builds the gin engine and wires routes.
-package server
+// Package httpapi is the HTTP (gin) adapter: router and handlers.
+package httpapi
 
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
 
+	"github.com/your-org/go-boilerplate/internal/adapter/httpapi/middleware"
 	"github.com/your-org/go-boilerplate/internal/health"
-	"github.com/your-org/go-boilerplate/internal/server/middleware"
 )
 
 // RouteRegistrar is implemented by each feature module's handler.
@@ -36,8 +36,8 @@ func NewRouter(d Deps) *gin.Engine {
 		middleware.Recovery(d.Log),
 	)
 
-	r.GET("/health/live", d.Health.LiveHandler)
-	r.GET("/health/ready", d.Health.ReadyHandler)
+	r.GET("/health/live", liveHandler)
+	r.GET("/health/ready", readyHandler(d.Health))
 	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	v1 := r.Group("/api/v1")

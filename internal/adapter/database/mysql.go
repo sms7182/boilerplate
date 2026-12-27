@@ -1,4 +1,4 @@
-// Package database sets up the GORM connection to MySQL.
+// Package database holds the GORM MySQL connection and the repositories.
 package database
 
 import (
