@@ -2,51 +2,57 @@ package messaging
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/segmentio/kafka-go"
 	"go.uber.org/zap"
 
-	"github.com/your-org/go-boilerplate/internal/config"
-	"github.com/your-org/go-boilerplate/internal/metrics"
+	"zion/internal/config"
+	"zion/internal/metrics"
 )
 
-// Handler processes one message. Returning an error triggers a retry.
-type Handler func(ctx context.Context, msg kafka.Message) error
+const (
+	batchSize  = 500
+	batchWait  = 20 * time.Millisecond // how long to collect more after the first message
+	maxBackoff = 5 * time.Second
+)
 
-// Consumer reads a topic as part of a consumer group and commits each
-// message only after the handler has run (at-least-once delivery).
+// BatchHandler stores a batch. On an error the same batch is tried again.
+type BatchHandler func(ctx context.Context, msgs []kafka.Message) error
+
+// Consumer reads a topic in batches and commits a batch only after the handler
+// stored it. It never skips a batch: while MySQL is down it keeps trying, and
+// Kafka keeps the rest.
 type Consumer struct {
-	reader     *kafka.Reader
-	handler    Handler
-	topic      string
-	maxRetries int
-	log        *zap.Logger
+	reader  *kafka.Reader
+	handler BatchHandler
+	topic   string
+	log     *zap.Logger
 }
 
-func NewConsumer(cfg config.KafkaConfig, topic string, handler Handler, log *zap.Logger) *Consumer {
-	maxRetries := cfg.ConsumerMaxRetry
-	if maxRetries < 1 {
-		maxRetries = 1
-	}
+func NewConsumer(cfg config.KafkaConfig, topic string, handler BatchHandler, log *zap.Logger) *Consumer {
+	log = log.Named("kafka.consumer").With(zap.String("topic", topic), zap.String("group", cfg.ConsumerGroup))
+	readerLog := log.Named("reader").Sugar()
 	return &Consumer{
 		reader: kafka.NewReader(kafka.ReaderConfig{
-			Brokers:     cfg.Brokers,
-			GroupID:     cfg.ConsumerGroup,
-			Topic:       topic,
-			MinBytes:    1,
-			MaxBytes:    10e6,
-			MaxWait:     500 * time.Millisecond,
-			StartOffset: kafka.FirstOffset,
-			Dialer:      &kafka.Dialer{ClientID: cfg.ClientID, Timeout: 10 * time.Second},
+			Brokers:       cfg.Brokers,
+			GroupID:       cfg.ConsumerGroup,
+			Topic:         topic,
+			QueueCapacity: 2 * batchSize,
+			MinBytes:      1,
+			MaxBytes:      10e6,
+			MaxWait:       500 * time.Millisecond,
+			StartOffset:   kafka.FirstOffset,
+			// Picks up partitions that are added later.
+			WatchPartitionChanges: true,
+			Logger:                kafka.LoggerFunc(readerLog.Debugf),
+			ErrorLogger:           kafka.LoggerFunc(readerLog.Warnf),
+			Dialer:                &kafka.Dialer{ClientID: cfg.ClientID, Timeout: 10 * time.Second},
 		}),
-		handler:    handler,
-		topic:      topic,
-		maxRetries: maxRetries,
-		log:        log.Named("kafka.consumer").With(zap.String("topic", topic), zap.String("group", cfg.ConsumerGroup)),
+		handler: handler,
+		topic:   topic,
+		log:     log,
 	}
 }
 
@@ -55,59 +61,65 @@ func (c *Consumer) Run(ctx context.Context) {
 	c.log.Info("consumer started")
 	defer c.log.Info("consumer stopped")
 
-	for {
-		msg, err := c.reader.FetchMessage(ctx)
+	for ctx.Err() == nil {
+		first, err := c.reader.FetchMessage(ctx)
 		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, io.EOF) {
-				return
-			}
-			c.log.Error("fetch message failed", zap.Error(err))
-			if !sleep(ctx, time.Second) {
-				return
+			if ctx.Err() == nil {
+				c.log.Error("fetch message failed", zap.Error(err))
+				sleep(ctx, time.Second)
 			}
 			continue
 		}
+		batch := c.collect(ctx, first)
 
-		c.process(ctx, msg)
-
-		if err := c.reader.CommitMessages(ctx, msg); err != nil && ctx.Err() == nil {
-			c.log.Error("commit failed", zap.Int64("offset", msg.Offset), zap.Error(err))
+		start := time.Now()
+		c.untilOK(ctx, "store batch", func() error { return c.handler(ctx, batch) })
+		if ctx.Err() != nil {
+			return // not committed, so it is read again after the restart
 		}
+		metrics.KafkaHandleDuration.WithLabelValues(c.topic).Observe(time.Since(start).Seconds())
+		metrics.KafkaMessagesConsumed.WithLabelValues(c.topic, "ok").Add(float64(len(batch)))
+		c.untilOK(ctx, "commit", func() error { return c.reader.CommitMessages(ctx, batch...) })
 	}
 }
 
-func (c *Consumer) process(ctx context.Context, msg kafka.Message) {
-	start := time.Now()
-	defer func() { metrics.KafkaHandleDuration.WithLabelValues(c.topic).Observe(time.Since(start).Seconds()) }()
-
-	var err error
-	for attempt := 1; attempt <= c.maxRetries; attempt++ {
-		if err = c.safeHandle(ctx, msg); err == nil {
-			metrics.KafkaMessagesConsumed.WithLabelValues(c.topic, "ok").Inc()
-			return
+func (c *Consumer) collect(ctx context.Context, first kafka.Message) []kafka.Message {
+	ctx, cancel := context.WithTimeout(ctx, batchWait)
+	defer cancel()
+	batch := []kafka.Message{first}
+	for len(batch) < batchSize {
+		msg, err := c.reader.FetchMessage(ctx)
+		if err != nil {
+			break
 		}
-		c.log.Warn("handler failed",
-			zap.Int("attempt", attempt), zap.Int("partition", msg.Partition),
-			zap.Int64("offset", msg.Offset), zap.Error(err))
-		if !sleep(ctx, time.Duration(attempt)*200*time.Millisecond) {
-			return
-		}
+		batch = append(batch, msg)
 	}
-
-	metrics.KafkaMessagesConsumed.WithLabelValues(c.topic, "error").Inc()
-	// TODO: publish to a dead-letter topic here if you need one.
-	c.log.Error("giving up on message",
-		zap.Int("partition", msg.Partition), zap.Int64("offset", msg.Offset),
-		zap.ByteString("key", msg.Key), zap.Error(err))
+	return batch
 }
 
-func (c *Consumer) safeHandle(ctx context.Context, msg kafka.Message) (err error) {
+func (c *Consumer) untilOK(ctx context.Context, what string, fn func() error) {
+	backoff := 100 * time.Millisecond
+	for {
+		err := safely(fn)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		metrics.KafkaMessagesConsumed.WithLabelValues(c.topic, "error").Inc()
+		c.log.Error(what+" failed, trying again", zap.Duration("in", backoff), zap.Error(err))
+		if !sleep(ctx, backoff) {
+			return
+		}
+		backoff = min(backoff*2, maxBackoff)
+	}
+}
+
+func safely(fn func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("handler panic: %v", r)
 		}
 	}()
-	return c.handler(ctx, msg)
+	return fn()
 }
 
 func (c *Consumer) Close() error { return c.reader.Close() }

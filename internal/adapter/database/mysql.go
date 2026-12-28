@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 
-	"github.com/your-org/go-boilerplate/internal/config"
+	"zion/internal/config"
 )
 
 const (

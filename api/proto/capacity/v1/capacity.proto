@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package capacity.v1;
+
+option go_package = "zion/api/gen/capacity/v1;capacityv1";
+
+// CapacityService is the gRPC counterpart of /api/v1/capacities.
+//
+// ReserveCapacity and CancelReservation are idempotent by request_id. On
+// RESOURCE_EXHAUSTED and UNAVAILABLE, retry with the same request_id.
+service CapacityService {
+  rpc CreateCapacity(CreateCapacityRequest) returns (CreateCapacityResponse);
+  // NOT_FOUND if there is no such capacity.
+  rpc GetCapacity(GetCapacityRequest) returns (GetCapacityResponse);
+  // Changes the total. It may go below what is reserved.
+  rpc UpdateCapacity(UpdateCapacityRequest) returns (UpdateCapacityResponse);
+  // Takes one place. FAILED_PRECONDITION if the capacity is full or the
+  // request_id was cancelled, ALREADY_EXISTS if the request_id belongs to
+  // another capacity.
+  rpc ReserveCapacity(ReserveCapacityRequest) returns (ReserveCapacityResponse);
+  // Gives the place back. NOT_FOUND if this request_id has no reservation here.
+  rpc CancelReservation(CancelReservationRequest) returns (CancelReservationResponse);
+}
+
+message Capacity {
+  uint64 id = 1;
+  uint32 total_capacity = 2;
+  uint32 reserved_capacity = 3; // can be slightly behind
+}
+
+message CreateCapacityRequest {
+  uint32 total_capacity = 1;
+}
+
+message CreateCapacityResponse {
+  Capacity capacity = 1;
+}
+
+message GetCapacityRequest {
+  uint64 id = 1;
+}
+
+message GetCapacityResponse {
+  Capacity capacity = 1;
+}
+
+message UpdateCapacityRequest {
+  uint64 id = 1;
+  uint32 total_capacity = 2;
+}
+
+message UpdateCapacityResponse {
+  Capacity capacity = 1;
+}
+
+message ReserveCapacityRequest {
+  uint64 capacity_id = 1;
+  string request_id = 2; // 1-100 visible ASCII characters, no spaces
+}
+
+message ReserveCapacityResponse {}
+
+message CancelReservationRequest {
+  uint64 capacity_id = 1;
+  string request_id = 2;
+}
+
+message CancelReservationResponse {}

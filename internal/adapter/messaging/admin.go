@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
-	"github.com/your-org/go-boilerplate/internal/config"
+	"zion/internal/config"
 )
 
 // Ping is the Kafka health check: it succeeds if any broker answers a
@@ -39,8 +40,8 @@ func Ping(ctx context.Context, brokers []string) error {
 	return lastErr
 }
 
-// EnsureTopics creates topics if they don't exist yet, so consumers can
-// join their group immediately on a fresh cluster.
+// EnsureTopics creates topics if they don't exist yet and returns once the
+// brokers know them, so consumers get their partitions on the first join.
 func EnsureTopics(ctx context.Context, cfg config.KafkaConfig, topics ...string) error {
 	var d kafka.Dialer
 	conn, err := d.DialContext(ctx, "tcp", cfg.Brokers[0])
@@ -70,5 +71,13 @@ func EnsureTopics(ctx context.Context, cfg config.KafkaConfig, topics ...string)
 	if err := cc.CreateTopics(cfgs...); err != nil && !errors.Is(err, kafka.TopicAlreadyExists) {
 		return fmt.Errorf("create topics: %w", err)
 	}
-	return nil
+	for {
+		parts, err := conn.ReadPartitions(topics...)
+		if err == nil && len(parts) >= len(topics) {
+			return nil
+		}
+		if !sleep(ctx, 100*time.Millisecond) {
+			return fmt.Errorf("topics not visible yet: %w", errors.Join(ctx.Err(), err))
+		}
+	}
 }

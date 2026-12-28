@@ -1,4 +1,4 @@
-module github.com/your-org/go-boilerplate
+module zion
 
 go 1.24.0
 
@@ -11,6 +11,7 @@ require (
 	github.com/redis/go-redis/v9 v9.7.0
 	github.com/segmentio/kafka-go v0.4.47
 	go.uber.org/zap v1.27.0
+	golang.org/x/sync v0.19.0
 	google.golang.org/grpc v1.80.0
 	gorm.io/driver/mysql v1.5.7
 	gorm.io/gorm v1.25.12

@@ -1,4 +1,4 @@
-name: go-boilerplate
+name: zion
 
 services:
   app:
@@ -23,8 +23,6 @@ services:
       ELASTIC_ADDRESSES: http://elasticsearch:9200
     depends_on:
       mysql: { condition: service_healthy }
-      redis: { condition: service_healthy }
-      kafka: { condition: service_healthy }
       elasticsearch: { condition: service_healthy }
     restart: unless-stopped
 
@@ -45,6 +43,9 @@ services:
 
   redis:
     image: redis:7.4-alpine
+    # No snapshots: after a restart Redis is empty and Zion refills it from MySQL.
+    # noeviction: Redis must never drop a counter or a request id by itself.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
     ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

@@ -1,63 +1,93 @@
-// Package cache wraps go-redis with a small, test-friendly API.
+// Package cache is the Redis adapter.
 package cache
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/your-org/go-boilerplate/internal/config"
+	"zion/internal/config"
 )
 
+var errOtherRedis = errors.New("redis restarted or failed over")
+
+// Redis holds two clients. data serves requests and refuses to talk to any
+// Redis process other than the one that was filled. admin has no such check;
+// it is used for health checks and refills.
 type Redis struct {
-	client *redis.Client
+	data   *redis.Client
+	admin  *redis.Client
+	expect atomic.Value // string
+	prefix string
 }
 
-func NewRedis(cfg config.RedisConfig) (*Redis, error) {
-	client := redis.NewClient(&redis.Options{
-		Addr:     cfg.Addr,
-		Password: cfg.Password,
-		DB:       cfg.DB,
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := client.Ping(ctx).Err(); err != nil {
-		_ = client.Close()
-		return nil, fmt.Errorf("ping redis %s: %w", cfg.Addr, err)
+// NewRedis does not connect yet: Zion must start while Redis is down.
+func NewRedis(cfg config.RedisConfig) *Redis {
+	r := &Redis{prefix: cfg.KeyPrefix}
+	r.expect.Store("")
+	opts := redis.Options{
+		Addr:         cfg.Addr,
+		Password:     cfg.Password,
+		DB:           cfg.DB,
+		DialTimeout:  500 * time.Millisecond,
+		ReadTimeout:  500 * time.Millisecond,
+		WriteTimeout: 500 * time.Millisecond,
+		PoolTimeout:  time.Second,
+		MaxRetries:   -1, // the caller retries with the same request id
 	}
-	return &Redis{client: client}, nil
-}
+	admin := opts
+	admin.ReadTimeout, admin.WriteTimeout, admin.PoolSize = 5*time.Second, 5*time.Second, 4
+	r.admin = redis.NewClient(&admin)
 
-// Get returns (value, found, error). A missing key is not an error.
-func (r *Redis) Get(ctx context.Context, key string) (string, bool, error) {
-	v, err := r.client.Get(ctx, key).Result()
-	if errors.Is(err, redis.Nil) {
-		return "", false, nil
+	opts.OnConnect = func(ctx context.Context, cn *redis.Conn) error {
+		want := r.expect.Load().(string)
+		if want == "" {
+			return nil
+		}
+		info, err := cn.Info(ctx, "server").Result()
+		if err != nil {
+			return err
+		}
+		if runID(info) != want {
+			return errOtherRedis
+		}
+		return nil
 	}
-	if err != nil {
-		return "", false, err
-	}
-	return v, true, nil
-}
-
-func (r *Redis) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	return r.client.Set(ctx, key, value, ttl).Err()
-}
-
-func (r *Redis) Del(ctx context.Context, keys ...string) error {
-	return r.client.Del(ctx, keys...).Err()
+	r.data = redis.NewClient(&opts)
+	return r
 }
 
 // Ping is used by the health check.
-func (r *Redis) Ping(ctx context.Context) error {
-	return r.client.Ping(ctx).Err()
+func (r *Redis) Ping(ctx context.Context) error { return r.admin.Ping(ctx).Err() }
+
+// RunID returns the id Redis picks at every start.
+func (r *Redis) RunID(ctx context.Context) (string, error) {
+	info, err := r.admin.Info(ctx, "server").Result()
+	if err != nil {
+		return "", err
+	}
+	id := runID(info)
+	if id == "" {
+		return "", fmt.Errorf("redis INFO has no run_id")
+	}
+	return id, nil
 }
 
-// Client exposes the raw client for anything not covered above.
-func (r *Redis) Client() *redis.Client { return r.client }
+// Expect sets the only Redis process the data client may connect to.
+func (r *Redis) Expect(id string) { r.expect.Store(id) }
 
-func (r *Redis) Close() error { return r.client.Close() }
+func (r *Redis) Close() error { return errors.Join(r.data.Close(), r.admin.Close()) }
+
+func runID(info string) string {
+	for _, line := range strings.Split(info, "\n") {
+		if v, ok := strings.CutPrefix(line, "run_id:"); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

@@ -15,17 +15,14 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 
-	"github.com/your-org/go-boilerplate/internal/adapter/cache"
-	"github.com/your-org/go-boilerplate/internal/adapter/database"
-	"github.com/your-org/go-boilerplate/internal/adapter/grpcapi"
-	"github.com/your-org/go-boilerplate/internal/adapter/httpapi"
-	"github.com/your-org/go-boilerplate/internal/adapter/messaging"
-	"github.com/your-org/go-boilerplate/internal/config"
-	"github.com/your-org/go-boilerplate/internal/domain"
-	"github.com/your-org/go-boilerplate/internal/health"
-	"github.com/your-org/go-boilerplate/internal/logger"
-	"github.com/your-org/go-boilerplate/internal/metrics"
-	"github.com/your-org/go-boilerplate/internal/usecase"
+	"zion/internal/adapter/grpcapi"
+	"zion/internal/adapter/httpapi"
+	"zion/internal/app"
+	"zion/internal/config"
+	"zion/internal/health"
+	"zion/internal/logger"
+	"zion/internal/metrics"
+	"zion/internal/usecase"
 )
 
 func main() {
@@ -58,81 +55,25 @@ func run() error {
 
 	healthChecks := health.NewRegistry(2 * time.Second)
 
-	// ---------------------------------------------------------------- MySQL (always on)
-	db, err := database.NewMySQL(ctx, cfg.MySQL, log)
+	// ---------------------------------------------------------------- MySQL, Redis, Kafka, capacity service
+	zion, err := app.New(ctx, cfg, usecase.DefaultModeTiming(), healthChecks, log)
 	if err != nil {
 		return err
 	}
-	defer database.Close(db)
+	defer zion.Close()
 
-	sqlDB, err := db.DB()
+	sqlDB, err := zion.DB.DB()
 	if err != nil {
 		return err
 	}
 	metrics.RegisterDBStats(sqlDB, "mysql")
-	healthChecks.Register("mysql", sqlDB.PingContext)
-
-	if cfg.MySQL.AutoMigrate {
-		if err := db.AutoMigrate(&domain.User{}); err != nil {
-			return fmt.Errorf("auto migrate: %w", err)
-		}
-	}
-
-	// Options for the user module. Redis/Kafka only get added when enabled.
-	var userOpts []usecase.UserOption
-
-	// ---------------------------------------------------------------- Redis (optional: REDIS_ENABLED)
-	if cfg.Redis.Enabled {
-		rdb, err := cache.NewRedis(cfg.Redis)
-		if err != nil {
-			return err
-		}
-		defer rdb.Close()
-
-		healthChecks.Register("redis", rdb.Ping)
-		userOpts = append(userOpts, usecase.WithUserCache(rdb, 5*time.Minute))
-		log.Info("redis connected", zap.String("addr", cfg.Redis.Addr))
-	} else {
-		log.Info("redis disabled")
-	}
-
-	// ---------------------------------------------------------------- Kafka (optional: KAFKA_ENABLED / KAFKA_CONSUMER_ENABLED)
-	var consumers []*messaging.Consumer
-
-	if cfg.Kafka.Enabled {
-		if err := messaging.EnsureTopics(ctx, cfg.Kafka, cfg.Kafka.UserEventsTopic); err != nil {
-			log.Warn("ensure kafka topics failed (will rely on auto-create)", zap.Error(err))
-		}
-
-		producer := messaging.NewProducer(cfg.Kafka, log)
-		defer producer.Close()
-
-		brokers := cfg.Kafka.Brokers
-		healthChecks.Register("kafka", func(ctx context.Context) error {
-			return messaging.Ping(ctx, brokers)
-		})
-		userOpts = append(userOpts, usecase.WithUserPublisher(producer, cfg.Kafka.UserEventsTopic))
-
-		if cfg.Kafka.ConsumerEnabled {
-			// Add more consumers here: one per topic/handler.
-			consumers = append(consumers,
-				messaging.NewConsumer(cfg.Kafka, cfg.Kafka.UserEventsTopic, messaging.NewUserEventHandler(log), log),
-			)
-		}
-		log.Info("kafka enabled", zap.Strings("brokers", brokers))
-	} else {
-		log.Info("kafka disabled")
-	}
-
-	// ---------------------------------------------------------------- modules
-	userSvc := usecase.NewUserService(database.NewUserRepository(db), log, userOpts...)
 
 	router := httpapi.NewRouter(httpapi.Deps{
 		Log:        log,
 		Health:     healthChecks,
 		Production: cfg.App.IsProduction(),
 		Modules: []httpapi.RouteRegistrar{
-			httpapi.NewUserHandler(userSvc),
+			httpapi.NewCapacityHandler(zion.Capacity),
 		},
 	})
 
@@ -161,7 +102,7 @@ func run() error {
 			Health:     healthChecks,
 			Reflection: cfg.GRPC.Reflection,
 			Modules: []grpcapi.ServiceRegistrar{
-				grpcapi.NewUserHandler(userSvc),
+				grpcapi.NewCapacityHandler(zion.Capacity),
 			},
 		})
 	} else {
@@ -169,14 +110,16 @@ func run() error {
 	}
 
 	// ---------------------------------------------------------------- start
-	var wg sync.WaitGroup
-	for _, c := range consumers {
-		wg.Add(1)
-		go func(c *messaging.Consumer) {
-			defer wg.Done()
-			c.Run(ctx)
-		}(c)
-	}
+	// The mode keeper and the consumer outlive the servers, so requests that
+	// are still running at shutdown can finish.
+	var wg, workers sync.WaitGroup
+	workCtx, stopWork := context.WithCancel(context.Background())
+	defer stopWork()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		zion.Run(workCtx)
+	}()
 
 	go healthChecks.StartBackground(ctx, 15*time.Second)
 
@@ -204,7 +147,7 @@ func run() error {
 	case runErr = <-serverErr:
 		log.Error("server failed", zap.Error(runErr))
 	}
-	stop() // cancels ctx -> consumers & background health loop stop
+	stop() // a second Ctrl+C ends the process immediately
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.App.ShutdownTimeout)
 	defer cancel()
@@ -221,14 +164,11 @@ func run() error {
 	}
 
 	wg.Wait()
-	for _, c := range consumers {
-		if err := c.Close(); err != nil {
-			log.Warn("close consumer", zap.Error(err))
-		}
-	}
+	stopWork()
+	workers.Wait()
 
 	log.Info("shutdown complete")
-	return runErr // deferred: close producer, redis, mysql, flush logs
+	return runErr // deferred: close kafka, redis, mysql, flush logs
 }
 
 // stopGRPC waits for running calls to finish, and cuts them off when ctx ends.
